@@ -16,6 +16,7 @@ local defaults = {
   open_config_on_add = true,
   delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
   updates = {
+    confirm = false,
     check_on_startup = false,
     check_interval = 86400,
     notify = true,
@@ -63,6 +64,7 @@ function M.setup(opts)
   vim.validate('delete_action', cfg.delete_action, function(v)
     return v == 'ask' or v == 'delete' or v == 'disable'
   end, false, "'ask', 'delete', or 'disable'")
+  vim.validate('updates.confirm', cfg.updates.confirm, 'boolean')
 
   cfg.config.dir = normalize_path(cfg.config.dir)
   cfg.config.file = normalize_path(cfg.config.file)

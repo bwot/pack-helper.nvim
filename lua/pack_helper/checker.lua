@@ -429,6 +429,30 @@ function M.clear_plugin(name)
   end
 end
 
+--- Mark a plugin as up to date at the given revision and persist cache.
+--- @param name string
+--- @param rev string
+function M.mark_up_to_date(name, rev)
+  if type(name) ~= 'string' or name == '' or type(rev) ~= 'string' or rev == '' then
+    return
+  end
+  local prev = state.results[name]
+  state.results[name] = {
+    name = name,
+    status = 'up_to_date',
+    sha_head = rev,
+    sha_target = rev,
+    version_str = prev and prev.version_str or nil,
+    behind = 0,
+    ahead = 0,
+    commits = {},
+    newer_tags = {},
+    checked_at = os.time(),
+  }
+  M.save_cache()
+  vim.api.nvim_exec_autocmds('User', { pattern = 'PackHelperUpdateCheckDone' })
+end
+
 --- Reconcile cached check state for a plugin against its current on-disk revision.
 --- @param name string
 --- @param rev? string

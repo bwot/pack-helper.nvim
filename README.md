@@ -71,7 +71,7 @@ require('which-key').add {
 | `:PackHelper` or `:PackHelper ui` | Open the floating dashboard |
 | `:PackHelper add [repo]` | Prompt for (or immediately add) a plugin |
 | `:PackHelper check[!]` | Run async update check (`!` bypasses check interval) |
-| `:PackHelper update[!] [names...]` | Update specified or all plugins via `vim.pack.update()` (skips confirmed up-to-date plugins; `!` bypasses the up-to-date guard while still showing `vim.pack`'s confirmation buffer) |
+| `:PackHelper update[!] [names...]` | Update specified or all plugins via `vim.pack.update()` (applies immediately by default via `updates.confirm = false`; skips confirmed up-to-date plugins unless `!` is passed to bypass the up-to-date guard) |
 | `:PackHelper delete [name]` | Delete a plugin (and optionally its config) |
 | `:PackHelper disable [name]` | Disable a plugin's config |
 | `:PackHelper enable [name]` | Re-enable a disabled plugin's config |
@@ -147,6 +147,7 @@ require('pack_helper').setup {
   open_config_on_add = true, -- open the config file after adding
   delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
   updates = {
+    confirm = false, -- apply updates immediately (set true to use vim.pack's :w confirmation buffer)
     check_on_startup = false, -- set true to check async on VimEnter
     check_interval = 86400, -- throttle seconds for startup checks (24h)
     notify = true, -- show notification when checks finish

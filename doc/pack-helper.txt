@@ -43,8 +43,9 @@ interactive design requirements. Use and modify freely—see LICENSE.
     `check[!]`          Check updates asynchronously (`!` bypasses interval)
     `update[!] [names...]`
                         Run |vim.pack.update()| on specified or all plugins
-                        (skips confirmed up-to-date plugins unless `!` is
-                        given; `!` still shows `vim.pack`'s confirmation buffer)
+                        (applies immediately by default via `updates.confirm =
+                        false`; skips confirmed up-to-date plugins unless `!`
+                        is given to bypass the up-to-date guard)
     `delete [name]`     Delete plugin (asks what to do with config by default)
     `disable [name]`    Disable plugin config
     `enable [name]`     Re-enable disabled plugin config
@@ -94,6 +95,7 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
       open_config_on_add = true,
       delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
       updates = {
+        confirm = false,
         check_on_startup = false,
         check_interval = 86400,
         notify = true,
@@ -120,7 +122,8 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
 `require('pack_helper').update({names}, {opts})`
     Calls |vim.pack.update()|, skipping plugins confirmed `up_to_date` unless
     `opts.check_up_to_date = false` or `opts.target = 'lockfile'`. Other
-    options (including `force = true` to skip `vim.pack`'s confirmation
-    buffer) are forwarded to |vim.pack.update()|.
+    options are forwarded to |vim.pack.update()|, with `force` defaulting to
+    `not updates.confirm` (`true` by default, so updates apply immediately);
+    pass `{ force = false }` to open `vim.pack`'s confirmation buffer.
 
 vim:tw=78:ts=8:ft=help:norl:

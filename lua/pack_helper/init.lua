@@ -334,6 +334,7 @@ end
 --- @param opts? table `{ check_up_to_date?: boolean, force?: boolean, offline?: boolean, target?: string }`
 function M.update(names, opts)
   opts = opts or {}
+  local cfg = config.get()
 
   local pack_opts = {}
   for k, v in pairs(opts) do
@@ -341,6 +342,10 @@ function M.update(names, opts)
       pack_opts[k] = v
     end
   end
+  if pack_opts.force == nil and not cfg.updates.confirm then
+    pack_opts.force = true
+  end
+  local immediate = pack_opts.force == true
   if vim.tbl_isempty(pack_opts) then
     pack_opts = nil
   end
@@ -421,10 +426,49 @@ function M.update(names, opts)
     end
   end
 
-  ui.close()
+  local before_rev = {}
+  if immediate then
+    local ok_before, before_list = pcall(vim.pack.get, target_names, { info = false })
+    if ok_before and type(before_list) == 'table' then
+      for _, p_data in ipairs(before_list) do
+        before_rev[p_data.spec.name] = p_data.rev
+      end
+    end
+  else
+    ui.close()
+  end
+
   local ok, err = pcall(vim.pack.update, target_names, pack_opts)
   if not ok then
     vim.notify('pack-helper: update failed: ' .. tostring(err), vim.log.levels.ERROR)
+    return
+  end
+
+  if immediate then
+    local updated = {}
+    local ok_after, after_list = pcall(vim.pack.get, target_names, { info = false })
+    if ok_after and type(after_list) == 'table' then
+      for _, p_data in ipairs(after_list) do
+        local name = p_data.spec.name
+        if p_data.rev and p_data.rev ~= before_rev[name] then
+          updated[#updated + 1] = name
+          if opts.target == 'lockfile' then
+            checker.reconcile_plugin(name, p_data.rev)
+          else
+            checker.mark_up_to_date(name, p_data.rev)
+          end
+        end
+      end
+    end
+    ui.refresh()
+    if #updated > 0 then
+      vim.notify(
+        ('pack-helper: updated %s (run :restart to load changes)'):format(table.concat(updated, ', ')),
+        vim.log.levels.INFO
+      )
+    else
+      vim.notify('pack-helper: no plugin revisions changed', vim.log.levels.INFO)
+    end
   end
 end
 
