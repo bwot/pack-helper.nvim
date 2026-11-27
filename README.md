@@ -22,7 +22,7 @@ A simple, native-only companion UI and config helper for Neovim 0.12+'s built-in
 ### Using `vim.pack`
 
 ```lua
-vim.pack.add { 'https://github.com/<you>/pack-helper.nvim' }
+vim.pack.add { 'https://github.com/bwot/pack-helper.nvim' }
 
 require('pack_helper').setup()
 ```
