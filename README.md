@@ -71,7 +71,7 @@ require('which-key').add {
 | `:PackHelper` or `:PackHelper ui` | Open the floating dashboard |
 | `:PackHelper add [repo]` | Prompt for (or immediately add) a plugin |
 | `:PackHelper check[!]` | Run async update check (`!` bypasses check interval) |
-| `:PackHelper update [names...]` | Update specified or all plugins via `vim.pack.update()` |
+| `:PackHelper update[!] [names...]` | Update specified or all plugins via `vim.pack.update()` (skips confirmed up-to-date plugins; `!` bypasses the up-to-date guard while still showing `vim.pack`'s confirmation buffer) |
 | `:PackHelper delete [name]` | Delete a plugin (and optionally its config) |
 | `:PackHelper disable [name]` | Disable a plugin's config |
 | `:PackHelper enable [name]` | Re-enable a disabled plugin's config |
@@ -84,8 +84,8 @@ require('which-key').add {
 | :--- | :--- |
 | `a` | Add a plugin |
 | `c` | Check for updates asynchronously |
-| `u` | Update plugin under cursor |
-| `U` | Update all outdated plugins |
+| `u` | Update plugin under cursor (skips confirmed up-to-date plugins) |
+| `U` | Update all outdated plugins (or unchecked plugins if none are outdated) |
 | `x` | Disable / enable plugin under cursor |
 | `d` | Delete plugin under cursor |
 | `C` | Clean orphaned plugins |

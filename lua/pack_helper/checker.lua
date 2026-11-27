@@ -429,6 +429,37 @@ function M.clear_plugin(name)
   end
 end
 
+--- Reconcile cached check state for a plugin against its current on-disk revision.
+--- @param name string
+--- @param rev? string
+function M.reconcile_plugin(name, rev)
+  local res = state.results[name]
+  if not res or type(rev) ~= 'string' or rev == '' then
+    return
+  end
+
+  if res.status == 'outdated' and res.sha_target and rev == res.sha_target then
+    state.results[name] = {
+      name = res.name or name,
+      status = 'up_to_date',
+      sha_head = rev,
+      sha_target = res.sha_target,
+      version_str = res.version_str,
+      behind = 0,
+      ahead = 0,
+      commits = {},
+      newer_tags = {},
+      checked_at = res.checked_at,
+    }
+    M.save_cache()
+    vim.api.nvim_exec_autocmds('User', { pattern = 'PackHelperUpdateCheckDone' })
+  elseif (res.status == 'up_to_date' or res.status == 'outdated') and res.sha_head and rev ~= res.sha_head then
+    state.results[name] = nil
+    M.save_cache()
+    vim.api.nvim_exec_autocmds('User', { pattern = 'PackHelperUpdateCheckDone' })
+  end
+end
+
 function M.outdated_count()
   local count = 0
   for _, res in pairs(state.results) do

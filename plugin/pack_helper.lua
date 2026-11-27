@@ -26,7 +26,9 @@ local name_subcommands = {
 vim.api.nvim_create_user_command('PackHelper', function(opts)
   local helper = require 'pack_helper'
   local args = opts.fargs
-  local sub = args[1] or 'ui'
+  local raw_sub = args[1] or 'ui'
+  local sub, sub_bang = raw_sub:gsub('!$', '')
+  local is_bang = opts.bang or sub_bang > 0
   local rest = vim.list_slice(args, 2)
 
   if sub == 'ui' then
@@ -34,9 +36,9 @@ vim.api.nvim_create_user_command('PackHelper', function(opts)
   elseif sub == 'add' then
     helper.add(#rest > 0 and table.concat(rest, ' ') or nil)
   elseif sub == 'check' then
-    helper.check { force = opts.bang }
+    helper.check { force = is_bang }
   elseif sub == 'update' then
-    helper.update(#rest > 0 and rest or nil)
+    helper.update(#rest > 0 and rest or nil, is_bang and { check_up_to_date = false } or nil)
   elseif sub == 'delete' then
     helper.delete(rest[1])
   elseif sub == 'disable' then
@@ -63,8 +65,9 @@ end, {
       end, subcommands)
     end
 
-    local sub = tokens[2]
-    if #tokens == 2 and name_subcommands[sub] then
+    local sub, sub_bang = (tokens[2] or ''):gsub('!$', '')
+    local is_bang = vim.endswith(tokens[1] or '', '!') or sub_bang > 0
+    if name_subcommands[sub] and (sub == 'update' or #tokens == 2) then
       local ok, helper = pcall(require, 'pack_helper')
       if not ok then
         return {}
@@ -74,7 +77,7 @@ end, {
         if
           (sub ~= 'disable' or not p.disabled)
           and (sub ~= 'enable' or p.disabled)
-          and (sub ~= 'update' or p.installed)
+          and (sub ~= 'update' or (p.installed and (is_bang or not p.up_to_date)))
           and vim.startswith(p.name, arg_lead)
         then
           names[#names + 1] = p.name

@@ -8,6 +8,38 @@ local writer = require 'pack_helper.writer'
 local M = {}
 
 local startup_hook_registered = false
+local pack_changed_hook_registered = false
+
+local function reconcile_check(check, rev)
+  if not check then
+    return nil
+  end
+  if type(rev) == 'string' and rev ~= '' then
+    if check.status == 'up_to_date' then
+      if check.sha_head and rev ~= check.sha_head then
+        return nil
+      end
+    elseif check.status == 'outdated' then
+      if check.sha_target and rev == check.sha_target then
+        return {
+          name = check.name,
+          status = 'up_to_date',
+          sha_head = rev,
+          sha_target = check.sha_target,
+          version_str = check.version_str,
+          behind = 0,
+          ahead = 0,
+          commits = {},
+          newer_tags = {},
+          checked_at = check.checked_at,
+        }
+      elseif check.sha_head and rev ~= check.sha_head then
+        return nil
+      end
+    end
+  end
+  return check
+end
 
 local function format_version_label(version, fallback_text)
   if type(version) == 'string' and version ~= '' then
@@ -91,6 +123,22 @@ function M.setup(opts)
     end
   end
 
+  if not pack_changed_hook_registered then
+    pack_changed_hook_registered = true
+    vim.api.nvim_create_autocmd('PackChanged', {
+      group = vim.api.nvim_create_augroup('PackHelperPackChanged', { clear = true }),
+      callback = function(ev)
+        if ev.data and ev.data.kind == 'update' and ev.data.spec and ev.data.spec.name then
+          local name = ev.data.spec.name
+          local ok_get, list = pcall(vim.pack.get, { name }, { info = false })
+          if ok_get and type(list) == 'table' and list[1] then
+            checker.reconcile_plugin(name, list[1].rev)
+          end
+        end
+      end,
+    })
+  end
+
   return cfg
 end
 
@@ -109,10 +157,11 @@ function M.get_plugins()
   for _, p_data in ipairs(pack_list) do
     local name = p_data.spec.name
     local cfg_entry = scanned.by_name[name] or scanned.by_url[spec_mod.normalize_url(p_data.spec.src)]
-    local check = checker.get_result(name)
+    local check = reconcile_check(checker.get_result(name), p_data.rev)
     local disabled = cfg_entry and cfg_entry.disabled or false
     local orphaned = (not p_data.active) and not disabled and (cfg_entry == nil)
     local outdated = check ~= nil and check.status == 'outdated'
+    local up_to_date = check ~= nil and check.status == 'up_to_date'
 
     by_name[name] = {
       name = name,
@@ -126,6 +175,7 @@ function M.get_plugins()
       disabled = disabled,
       orphaned = orphaned,
       outdated = outdated,
+      up_to_date = up_to_date,
       config = cfg_entry,
       check = check,
     }
@@ -162,6 +212,7 @@ function M.get_plugins()
         disabled = entry.disabled or false,
         orphaned = false,
         outdated = false,
+        up_to_date = false,
         config = entry,
         check = checker.get_result(entry.name),
       }
@@ -280,10 +331,98 @@ end
 
 --- Update plugins via native `vim.pack.update()`.
 --- @param names? string[]
---- @param opts? table
+--- @param opts? table `{ check_up_to_date?: boolean, force?: boolean, offline?: boolean, target?: string }`
 function M.update(names, opts)
+  opts = opts or {}
+
+  local pack_opts = {}
+  for k, v in pairs(opts) do
+    if k ~= 'check_up_to_date' then
+      pack_opts[k] = v
+    end
+  end
+  if vim.tbl_isempty(pack_opts) then
+    pack_opts = nil
+  end
+
+  local bypass = opts.check_up_to_date == false or opts.target == 'lockfile'
+  local hint = ui.is_open() and ' (press c to re-check)'
+    or ' (run :PackHelper check! to re-check or :PackHelper update! to force)'
+
+  local target_names
+  if bypass then
+    target_names = (names and #names > 0) and names or nil
+  else
+    local plugins = M.get_plugins()
+    local by_name = {}
+    for _, p in ipairs(plugins) do
+      by_name[p.name] = p
+    end
+
+    if not names or #names == 0 then
+      local installed = {}
+      local outdated = {}
+      local updatable = {}
+      for _, p in ipairs(plugins) do
+        if p.installed then
+          installed[#installed + 1] = p.name
+          if p.outdated then
+            outdated[#outdated + 1] = p.name
+          end
+          if not p.up_to_date then
+            updatable[#updatable + 1] = p.name
+          end
+        end
+      end
+
+      if #installed == 0 then
+        vim.notify('pack-helper: no installed plugins to update', vim.log.levels.INFO)
+        return
+      end
+
+      if #outdated > 0 then
+        target_names = outdated
+      elseif #updatable > 0 then
+        target_names = updatable
+      else
+        vim.notify('pack-helper: all plugins are already up to date' .. hint, vim.log.levels.INFO)
+        return
+      end
+    else
+      target_names = {}
+      local skipped = {}
+      for _, n in ipairs(names) do
+        local p = by_name[n]
+        if p and p.installed and p.up_to_date then
+          skipped[#skipped + 1] = n
+        else
+          target_names[#target_names + 1] = n
+        end
+      end
+
+      if #target_names == 0 then
+        if #skipped == 1 then
+          vim.notify(('pack-helper: %s is already up to date%s'):format(skipped[1], hint), vim.log.levels.INFO)
+        else
+          vim.notify(
+            ('pack-helper: %s are already up to date%s'):format(table.concat(skipped, ', '), hint),
+            vim.log.levels.INFO
+          )
+        end
+        return
+      end
+
+      if #skipped > 0 then
+        vim.notify(
+          ('pack-helper: skipping up-to-date plugin(s): %s'):format(table.concat(skipped, ', ')),
+          vim.log.levels.INFO
+        )
+      end
+    end
+  end
+
   ui.close()
-  local ok, err = pcall(vim.pack.update, names, opts)
+  local ok, err = pcall(vim.pack.update, target_names, pack_opts)
   if not ok then
     vim.notify('pack-helper: update failed: ' .. tostring(err), vim.log.levels.ERROR)
   end

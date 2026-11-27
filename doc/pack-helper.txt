@@ -41,7 +41,10 @@ interactive design requirements. Use and modify freely—see LICENSE.
     `ui`                Open the dashboard
     `add [repo]`        Prompt for or add a plugin (`owner/repo[@version]`)
     `check[!]`          Check updates asynchronously (`!` bypasses interval)
-    `update [names...]` Run |vim.pack.update()| on specified or all plugins
+    `update[!] [names...]`
+                        Run |vim.pack.update()| on specified or all plugins
+                        (skips confirmed up-to-date plugins unless `!` is
+                        given; `!` still shows `vim.pack`'s confirmation buffer)
     `delete [name]`     Delete plugin (asks what to do with config by default)
     `disable [name]`    Disable plugin config
     `enable [name]`     Re-enable disabled plugin config
@@ -54,7 +57,9 @@ interactive design requirements. Use and modify freely—see LICENSE.
     `a`             Add a new plugin
     `c`             Check for updates asynchronously
     `u`             Update plugin under cursor via |vim.pack.update()|
-    `U`             Update all outdated plugins via |vim.pack.update()|
+                    (skips confirmed up-to-date plugins)
+    `U`             Update all outdated plugins (or unchecked plugins if none
+                    are outdated) via |vim.pack.update()|
     `x`             Toggle disable / enable for plugin under cursor
     `d`             Delete plugin under cursor
     `C`             Clean orphaned plugins
@@ -111,5 +116,11 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
 
 `require('pack_helper').has_updates()`
     Returns `true` if any checked plugin is outdated.
+
+`require('pack_helper').update({names}, {opts})`
+    Calls |vim.pack.update()|, skipping plugins confirmed `up_to_date` unless
+    `opts.check_up_to_date = false` or `opts.target = 'lockfile'`. Other
+    options (including `force = true` to skip `vim.pack`'s confirmation
+    buffer) are forwarded to |vim.pack.update()|.
 
 vim:tw=78:ts=8:ft=help:norl:

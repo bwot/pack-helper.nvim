@@ -136,8 +136,10 @@ local function status_badge(p, icons)
     return icons.orphaned, 'orphaned', 'PackHelperOrphaned'
   elseif not p.installed then
     return icons.disabled, 'not installed', 'PackHelperMuted'
-  elseif p.check and p.check.newer_tags and #p.check.newer_tags > 0 then
+  elseif p.up_to_date and p.check and p.check.newer_tags and #p.check.newer_tags > 0 then
     return icons.active, 'up to date (' .. p.check.newer_tags[1] .. ' avail)', 'PackHelperActive'
+  elseif p.up_to_date then
+    return icons.active, 'up to date', 'PackHelperActive'
   end
   return icons.active, 'active', 'PackHelperActive'
 end
@@ -1041,14 +1043,7 @@ local function bind_keymaps(buf)
   end, 'Update plugin')
 
   map('U', function()
-    local helper = require 'pack_helper'
-    local outdated = {}
-    for _, p in ipairs(helper.get_plugins()) do
-      if p.outdated and p.installed then
-        outdated[#outdated + 1] = p.name
-      end
-    end
-    helper.update(#outdated > 0 and outdated or nil)
+    require('pack_helper').update()
   end, 'Update all outdated')
 
   map('x', function()
