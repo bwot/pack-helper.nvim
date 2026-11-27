@@ -1,0 +1,8 @@
+:PackHelper	pack-helper.txt	/*:PackHelper*
+pack-helper-api	pack-helper.txt	/*pack-helper-api*
+pack-helper-commands	pack-helper.txt	/*pack-helper-commands*
+pack-helper-config	pack-helper.txt	/*pack-helper-config*
+pack-helper-contents	pack-helper.txt	/*pack-helper-contents*
+pack-helper-intro	pack-helper.txt	/*pack-helper-intro*
+pack-helper-keymaps	pack-helper.txt	/*pack-helper-keymaps*
+pack-helper.txt	pack-helper.txt	/*pack-helper.txt*

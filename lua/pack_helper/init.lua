@@ -1,0 +1,538 @@
+local checker = require 'pack_helper.checker'
+local config = require 'pack_helper.config'
+local scanner = require 'pack_helper.scanner'
+local spec_mod = require 'pack_helper.spec'
+local ui = require 'pack_helper.ui'
+local writer = require 'pack_helper.writer'
+
+local M = {}
+
+local startup_hook_registered = false
+
+local function format_version_label(version, fallback_text)
+  if type(version) == 'string' and version ~= '' then
+    return version
+  elseif type(version) == 'table' then
+    return tostring(version)
+  elseif type(fallback_text) == 'string' and fallback_text ~= '' then
+    return fallback_text
+  end
+  return nil
+end
+
+local function show_require_warnings(warnings, verb)
+  if not warnings or #warnings == 0 then
+    return
+  end
+  local locs = {}
+  for _, w in ipairs(warnings) do
+    locs[#locs + 1] = ('L%d (`%s`)'):format(w.line, w.module)
+  end
+  vim.notify(
+    ('pack-helper: %s in shared file, but found require() at %s — update or remove it if unused'):format(
+      verb,
+      table.concat(locs, ', ')
+    ),
+    vim.log.levels.WARN
+  )
+end
+
+local function pick_plugin(prompt, filter_fn, cb)
+  local list = M.get_plugins()
+  if filter_fn then
+    list = vim.tbl_filter(filter_fn, list)
+  end
+  if #list == 0 then
+    vim.notify('pack-helper: no matching plugins found', vim.log.levels.INFO)
+    return
+  end
+  ui.select(list, {
+    title = prompt,
+    format_item = function(p)
+      local tag = p.disabled and 'disabled' or (p.orphaned and 'orphaned' or (p.outdated and 'outdated' or 'active'))
+      return ('%s [%s]'):format(p.name, tag)
+    end,
+  }, function(choice)
+    if choice then
+      cb(choice)
+    end
+  end)
+end
+
+local function find_plugin_by_name(name)
+  for _, p in ipairs(M.get_plugins()) do
+    if p.name == name then
+      return p
+    end
+  end
+  return nil
+end
+
+--- Configure `pack-helper.nvim`.
+--- @param opts? table
+function M.setup(opts)
+  local cfg = config.setup(opts)
+  checker.load_cache()
+
+  if cfg.updates.check_on_startup and not startup_hook_registered then
+    startup_hook_registered = true
+    local function schedule_startup_check()
+      vim.defer_fn(function()
+        M.check { startup = true, silent = not cfg.updates.notify }
+      end, 500)
+    end
+    if vim.v.vim_did_enter == 1 then
+      schedule_startup_check()
+    else
+      vim.api.nvim_create_autocmd('VimEnter', {
+        once = true,
+        callback = schedule_startup_check,
+      })
+    end
+  end
+
+  return cfg
+end
+
+--- Combine native `vim.pack.get`, scanned config files, and update check results.
+--- @return table[]
+function M.get_plugins()
+  local cfg = config.get()
+  local ok_get, pack_list = pcall(vim.pack.get, nil, { info = false })
+  if not ok_get or type(pack_list) ~= 'table' then
+    pack_list = {}
+  end
+
+  local scanned = scanner.scan(cfg)
+  local by_name = {}
+
+  for _, p_data in ipairs(pack_list) do
+    local name = p_data.spec.name
+    local cfg_entry = scanned.by_name[name] or scanned.by_url[spec_mod.normalize_url(p_data.spec.src)]
+    local check = checker.get_result(name)
+    local disabled = cfg_entry and cfg_entry.disabled or false
+    local orphaned = (not p_data.active) and not disabled and (cfg_entry == nil)
+    local outdated = check ~= nil and check.status == 'outdated'
+
+    by_name[name] = {
+      name = name,
+      src = p_data.spec.src or (cfg_entry and cfg_entry.src),
+      path = p_data.path,
+      rev = p_data.rev,
+      version = p_data.spec.version,
+      version_label = format_version_label(p_data.spec.version, cfg_entry and cfg_entry.version_text),
+      installed = true,
+      active = p_data.active,
+      disabled = disabled,
+      orphaned = orphaned,
+      outdated = outdated,
+      config = cfg_entry,
+      check = check,
+    }
+  end
+
+  for _, entry in ipairs(scanned.entries) do
+    local norm_url = spec_mod.normalize_url(entry.src)
+    local existing = entry.name and by_name[entry.name]
+    if not existing and norm_url ~= '' then
+      for _, p in pairs(by_name) do
+        if spec_mod.normalize_url(p.src) == norm_url then
+          existing = p
+          break
+        end
+      end
+    end
+
+    if existing then
+      if not existing.config then
+        existing.config = entry
+        existing.disabled = entry.disabled or false
+        existing.orphaned = false
+      end
+    elseif entry.name then
+      by_name[entry.name] = {
+        name = entry.name,
+        src = entry.src,
+        path = nil,
+        rev = nil,
+        version = nil,
+        version_label = format_version_label(nil, entry.version_text),
+        installed = false,
+        active = false,
+        disabled = entry.disabled or false,
+        orphaned = false,
+        outdated = false,
+        config = entry,
+        check = checker.get_result(entry.name),
+      }
+    end
+  end
+
+  local result = vim.tbl_values(by_name)
+  table.sort(result, function(a, b)
+    return a.name:lower() < b.name:lower()
+  end)
+  return result
+end
+
+function M.open()
+  ui.open()
+end
+
+function M.close()
+  ui.close()
+end
+
+function M.toggle()
+  if ui.is_open() then
+    ui.close()
+  else
+    ui.open()
+  end
+end
+
+--- Add a plugin by repository address or `owner/repo[@version]` shorthand.
+--- @param input? string
+function M.add(input)
+  local cfg = config.get()
+
+  local function perform_add(raw)
+    local parsed, parse_err = spec_mod.parse(raw, cfg.default_host)
+    if not parsed then
+      vim.notify('pack-helper: ' .. tostring(parse_err), vim.log.levels.ERROR)
+      return
+    end
+
+    local norm_new = spec_mod.normalize_url(parsed.src)
+    local match = find_plugin_by_name(parsed.name)
+    if not match and norm_new ~= '' then
+      for _, p in ipairs(M.get_plugins()) do
+        if spec_mod.normalize_url(p.src) == norm_new then
+          match = p
+          break
+        end
+      end
+    end
+
+    if match then
+      if match.disabled then
+        ui.select({ 'Re-enable ' .. match.name, 'Cancel' }, {
+          title = ('%s already exists in config (disabled)'):format(match.name),
+        }, function(choice)
+          if choice and vim.startswith(choice, 'Re-enable') then
+            M.enable(match.name)
+          end
+        end)
+        return
+      end
+      local loc = match.config
+          and (' (' .. vim.fn.fnamemodify(match.config.file, ':~') .. ':' .. match.config.line .. ')')
+        or ''
+      vim.notify(('pack-helper: %s is already installed%s'):format(match.name, loc), vim.log.levels.WARN)
+      return
+    end
+
+    if cfg.install_on_add then
+      vim.notify(('pack-helper: installing %s...'):format(parsed.name), vim.log.levels.INFO)
+      local ok_add, add_err = pcall(vim.pack.add, { spec_mod.to_vim_pack_spec(parsed) }, { confirm = false })
+      if not ok_add then
+        vim.notify('pack-helper: install failed: ' .. tostring(add_err), vim.log.levels.ERROR)
+        return
+      end
+    end
+
+    local res, write_err = writer.add_plugin(parsed, cfg)
+    if not res then
+      vim.notify('pack-helper: failed to write config: ' .. tostring(write_err), vim.log.levels.ERROR)
+      return
+    end
+
+    ui.refresh()
+    vim.notify(
+      ('pack-helper: added %s -> %s:%d'):format(parsed.name, vim.fn.fnamemodify(res.file, ':~'), res.line or 1),
+      vim.log.levels.INFO
+    )
+
+    if cfg.open_config_on_add then
+      ui.close()
+      vim.cmd.edit(vim.fn.fnameescape(res.file))
+      pcall(vim.api.nvim_win_set_cursor, 0, { res.line or 1, 0 })
+    end
+  end
+
+  if input and vim.trim(input) ~= '' then
+    perform_add(input)
+    return
+  end
+
+  ui.input({ title = 'Add plugin (owner/repo[@version] or URL)' }, function(entered)
+    if entered and vim.trim(entered) ~= '' then
+      perform_add(entered)
+    end
+  end)
+end
+
+--- Run async non-destructive update check.
+--- @param opts? table
+function M.check(opts)
+  checker.check(opts)
+end
+
+--- Update plugins via native `vim.pack.update()`.
+--- @param names? string[]
+--- @param opts? table
+function M.update(names, opts)
+  ui.close()
+  local ok, err = pcall(vim.pack.update, names, opts)
+  if not ok then
+    vim.notify('pack-helper: update failed: ' .. tostring(err), vim.log.levels.ERROR)
+  end
+end
+
+--- Disable a plugin's config entry.
+--- @param name? string
+function M.disable(name)
+  local cfg = config.get()
+  local function do_disable(p)
+    if not p.config then
+      vim.notify(('pack-helper: %s has no config entry to disable'):format(p.name), vim.log.levels.WARN)
+      return
+    end
+    if p.disabled then
+      vim.notify(('pack-helper: %s is already disabled'):format(p.name), vim.log.levels.INFO)
+      return
+    end
+    local res, err = writer.disable(p.config, cfg)
+    if not res then
+      vim.notify('pack-helper: ' .. tostring(err), vim.log.levels.ERROR)
+      return
+    end
+    show_require_warnings(res.warnings, 'disabled ' .. p.name)
+    local msg = p.active and ('Disabled %s (restart Neovim to unload)'):format(p.name) or ('Disabled %s'):format(p.name)
+    vim.notify('pack-helper: ' .. msg, vim.log.levels.INFO)
+    ui.refresh()
+  end
+
+  if name then
+    local p = find_plugin_by_name(name)
+    if not p then
+      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+      return
+    end
+    do_disable(p)
+    return
+  end
+
+  pick_plugin('Disable plugin:', function(p)
+    return p.config ~= nil and not p.disabled
+  end, do_disable)
+end
+
+--- Enable a disabled plugin's config entry.
+--- @param name? string
+function M.enable(name)
+  local function do_enable(p)
+    if not p.config then
+      vim.notify(('pack-helper: %s has no config entry'):format(p.name), vim.log.levels.WARN)
+      return
+    end
+    if not p.disabled then
+      vim.notify(('pack-helper: %s is already enabled'):format(p.name), vim.log.levels.INFO)
+      return
+    end
+    local res, err = writer.enable(p.config)
+    if not res then
+      vim.notify('pack-helper: ' .. tostring(err), vim.log.levels.ERROR)
+      return
+    end
+
+    if res.renamed and not p.active then
+      pcall(dofile, res.file)
+    end
+    vim.notify(('pack-helper: enabled %s (run :restart if not yet active)'):format(p.name), vim.log.levels.INFO)
+    ui.refresh()
+  end
+
+  if name then
+    local p = find_plugin_by_name(name)
+    if not p then
+      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+      return
+    end
+    do_enable(p)
+    return
+  end
+
+  pick_plugin('Enable plugin:', function(p)
+    return p.disabled
+  end, do_enable)
+end
+
+--- Toggle disabled state for a plugin.
+--- @param name? string
+function M.toggle_disabled(name)
+  if not name then
+    pick_plugin('Toggle plugin:', function(p)
+      return p.config ~= nil
+    end, function(p)
+      if p.disabled then
+        M.enable(p.name)
+      else
+        M.disable(p.name)
+      end
+    end)
+    return
+  end
+
+  local p = find_plugin_by_name(name)
+  if not p then
+    vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+    return
+  end
+  if p.disabled then
+    M.enable(p.name)
+  else
+    M.disable(p.name)
+  end
+end
+
+--- Delete a plugin from disk and handle its config per `delete_action`.
+--- @param name? string
+function M.delete(name)
+  local cfg = config.get()
+
+  local function execute_delete(p, mode)
+    if p.installed then
+      local ok_del, del_err = pcall(vim.pack.del, { p.name }, { force = true })
+      if not ok_del then
+        vim.notify('pack-helper: failed to delete from disk: ' .. tostring(del_err), vim.log.levels.ERROR)
+        return
+      end
+    end
+
+    if p.config and mode == 'delete' then
+      local res, err = writer.remove_config(p.config, cfg)
+      if not res then
+        vim.notify('pack-helper: ' .. tostring(err), vim.log.levels.ERROR)
+        return
+      end
+      show_require_warnings(res.warnings, 'removed ' .. p.name)
+    elseif p.config and mode == 'disable' then
+      local res, err = writer.disable(p.config, cfg)
+      if not res then
+        vim.notify('pack-helper: ' .. tostring(err), vim.log.levels.ERROR)
+        return
+      end
+      show_require_warnings(res.warnings, 'disabled ' .. p.name)
+    end
+
+    checker.clear_plugin(p.name)
+    local suffix = p.active and ' (restart Neovim to finish unloading)' or ''
+    vim.notify(('pack-helper: deleted %s%s'):format(p.name, suffix), vim.log.levels.INFO)
+    ui.refresh()
+  end
+
+  local function handle_plugin(p)
+    if cfg.delete_action == 'delete' then
+      execute_delete(p, 'delete')
+      return
+    elseif cfg.delete_action == 'disable' then
+      execute_delete(p, 'disable')
+      return
+    end
+
+    local choices
+    if p.config then
+      choices = {
+        'Delete plugin and config',
+        'Delete plugin and disable config',
+        'Delete plugin from disk only',
+        'Cancel',
+      }
+    else
+      choices = {
+        'Delete plugin from disk',
+        'Cancel',
+      }
+    end
+
+    ui.select(choices, { title = ('Delete %s'):format(p.name) }, function(choice)
+      if not choice or choice == 'Cancel' then
+        return
+      end
+      if choice == 'Delete plugin and config' then
+        execute_delete(p, 'delete')
+      elseif choice == 'Delete plugin and disable config' then
+        execute_delete(p, 'disable')
+      else
+        execute_delete(p, 'disk_only')
+      end
+    end)
+  end
+
+  if name then
+    local p = find_plugin_by_name(name)
+    if not p then
+      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+      return
+    end
+    handle_plugin(p)
+    return
+  end
+
+  pick_plugin('Delete plugin:', nil, handle_plugin)
+end
+
+--- Remove orphaned plugins (installed on disk, inactive, not in config, not disabled).
+function M.clean()
+  local orphaned = {}
+  for _, p in ipairs(M.get_plugins()) do
+    if p.orphaned then
+      orphaned[#orphaned + 1] = p.name
+    end
+  end
+
+  if #orphaned == 0 then
+    vim.notify('pack-helper: no orphaned plugins to clean', vim.log.levels.INFO)
+    return
+  end
+
+  local label = ('Delete %d orphaned plugin(s): %s'):format(#orphaned, table.concat(orphaned, ', '))
+  ui.select({ label, 'Cancel' }, { title = 'Clean orphaned plugins' }, function(choice)
+    if choice ~= label then
+      return
+    end
+    local ok, err = pcall(vim.pack.del, orphaned)
+    if not ok then
+      vim.notify('pack-helper: clean failed: ' .. tostring(err), vim.log.levels.ERROR)
+      return
+    end
+    for _, name in ipairs(orphaned) do
+      checker.clear_plugin(name)
+    end
+    vim.notify(('pack-helper: cleaned %d orphaned plugin(s)'):format(#orphaned), vim.log.levels.INFO)
+    ui.refresh()
+  end)
+end
+
+--- Return whether any checked plugin has available updates.
+--- @return boolean
+function M.has_updates()
+  return checker.outdated_count() > 0
+end
+
+--- Return a short statusline badge string (empty when idle with 0 updates).
+--- @return string
+function M.status()
+  local cfg = config.get()
+  if checker.is_running() then
+    return cfg.ui.icons.checking .. ' pack'
+  end
+  local count = checker.outdated_count()
+  if count > 0 then
+    return ('%s %d'):format(cfg.ui.icons.outdated, count)
+  end
+  return ''
+end
+
+return M

@@ -1,0 +1,115 @@
+*pack-helper.txt*         Native vim.pack companion plugin for Neovim 0.12+
+
+Author:  tobias
+License: The Unlicense
+
+==============================================================================
+CONTENTS                                               *pack-helper-contents*
+
+    1. Introduction ........................... |pack-helper-intro|
+    2. Commands ............................... |pack-helper-commands|
+    3. Dashboard Keymaps ...................... |pack-helper-keymaps|
+    4. Configuration .......................... |pack-helper-config|
+    5. Lua API & Statusline ................... |pack-helper-api|
+
+==============================================================================
+1. INTRODUCTION                                           *pack-helper-intro*
+
+`pack-helper.nvim` is a companion UI and config manager built exclusively on
+top of Neovim's native |vim.pack| package manager. It lets you:
+
+- Check for upstream plugin updates asynchronously without touching disk state
+- Add plugins from a repo URL or `owner/repo[@version]` shorthand
+- Manage plugins across either a directory of files (`plugin/*.lua`) or a
+  single file (`lua/plugins.lua`) in `append`, `prepend`, or `alphabetical`
+  order
+- Disable/re-enable plugins cleanly (`*.lua.disabled` or marked comments)
+- Delete plugins (and choose whether to delete, disable, or keep their config)
+- Clean orphaned plugins no longer referenced in your config
+
+Note: This plugin (code and documentation) was AI-generated based on
+interactive design requirements. Use and modify freely—see LICENSE.
+
+==============================================================================
+2. COMMANDS                                            *pack-helper-commands*
+
+                                                                 *:PackHelper*
+:PackHelper [subcommand] [args]
+    Without arguments or with `ui`, opens the interactive floating dashboard.
+
+    Subcommands:
+    `ui`                Open the dashboard
+    `add [repo]`        Prompt for or add a plugin (`owner/repo[@version]`)
+    `check[!]`          Check updates asynchronously (`!` bypasses interval)
+    `update [names...]` Run |vim.pack.update()| on specified or all plugins
+    `delete [name]`     Delete plugin (asks what to do with config by default)
+    `disable [name]`    Disable plugin config
+    `enable [name]`     Re-enable disabled plugin config
+    `toggle [name]`     Toggle disabled state
+    `clean`             Delete orphaned plugins from disk
+
+==============================================================================
+3. DASHBOARD KEYMAPS                                    *pack-helper-keymaps*
+
+    `a`             Add a new plugin
+    `c`             Check for updates asynchronously
+    `u`             Update plugin under cursor via |vim.pack.update()|
+    `U`             Update all outdated plugins via |vim.pack.update()|
+    `x`             Toggle disable / enable for plugin under cursor
+    `d`             Delete plugin under cursor
+    `C`             Clean orphaned plugins
+    `e` / `<CR>`    Open plugin's config file at its spec line
+    `gx`            Open plugin's repository URL in browser
+    `<Tab>` / `K`   Expand / collapse inline details and pending commits
+    `/`             Filter plugins by name, URL, or config path
+    `1`-`4`         Switch filter tab (All / Outdated / Disabled / Orphaned)
+    `[` / `]`       Cycle filter tabs
+    `r`             Refresh list
+    `?`             Toggle extended help footer
+    `q` / `<Esc>`   Clear active search filter or close dashboard
+
+==============================================================================
+4. CONFIGURATION                                         *pack-helper-config*
+
+Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
+
+    require('pack_helper').setup {
+      config = {
+        mode = 'dir', -- 'dir' | 'file'
+        dir = vim.fn.stdpath 'config' .. '/plugin',
+        file = vim.fn.stdpath 'config' .. '/lua/plugins.lua',
+        order = 'append', -- 'append' | 'prepend' | 'alphabetical'
+        single_file_style = 'auto', -- 'auto' | 'table' | 'blocks'
+        extra_scan_paths = {},
+        filename = nil,
+        template = nil,
+      },
+      default_host = 'https://github.com/',
+      install_on_add = true,
+      open_config_on_add = true,
+      delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
+      updates = {
+        check_on_startup = false,
+        check_interval = 86400,
+        notify = true,
+        concurrency = 8,
+      },
+      ui = {
+        border = 'rounded',
+        width = 0.82,
+        height = 0.80,
+      },
+    }
+<
+
+==============================================================================
+5. LUA API & STATUSLINE                                     *pack-helper-api*
+
+`require('pack_helper').status()`
+    Returns an update badge string (e.g. `'↑ 3'`) when updates are available,
+    or `''` otherwise. Emits `User` autocmd `PackHelperUpdateCheckDone`.
+
+`require('pack_helper').has_updates()`
+    Returns `true` if any checked plugin is outdated.
+
+vim:tw=78:ts=8:ft=help:norl:
