@@ -27,17 +27,6 @@ vim.pack.add { 'https://github.com/<you>/pack-helper.nvim' }
 require('pack_helper').setup()
 ```
 
-### From a local subfolder in your Neovim config
-
-If you keep `pack-helper.nvim` inside `~/.config/nvim/pack-helper.nvim/` (for example in `plugin/pack-helper.lua`):
-
-```lua
-vim.opt.rtp:prepend(vim.fn.stdpath 'config' .. '/pack-helper.nvim')
-vim.cmd.runtime 'plugin/pack_helper.lua'
-
-require('pack_helper').setup()
-```
-
 ## Keymaps
 
 `pack-helper.nvim` does not set any global keymaps for you. Add whichever mappings you like in your config (for example inside `plugin/pack-helper.lua` or `lua/keymaps.lua`):
