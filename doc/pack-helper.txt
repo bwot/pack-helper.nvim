@@ -56,6 +56,8 @@ interactive design requirements. Use and modify freely—see LICENSE.
 3. DASHBOARD KEYMAPS                                    *pack-helper-keymaps*
 
     `a`             Add a new plugin
+    `i`             Install/enable missing `pkg.json` dependencies for plugin
+                    under cursor
     `c`             Check for updates asynchronously
     `u`             Update plugin under cursor via |vim.pack.update()|
                     (skips confirmed up-to-date plugins)
@@ -92,6 +94,7 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
       },
       default_host = 'https://github.com/',
       install_on_add = true,
+      install_dependencies = 'ask', -- 'ask' | 'auto' | 'ignore'
       open_config_on_add = true,
       delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
       updates = {

@@ -136,6 +136,9 @@ local function status_badge(p, icons)
     return icons.orphaned, 'orphaned', 'PackHelperOrphaned'
   elseif not p.installed then
     return icons.disabled, 'not installed', 'PackHelperMuted'
+  elseif p.missing_deps and #p.missing_deps > 0 then
+    local n = #p.missing_deps
+    return icons.outdated, ('missing %d dep%s'):format(n, n == 1 and '' or 's'), 'PackHelperOutdated'
   elseif p.up_to_date and p.check and p.check.newer_tags and #p.check.newer_tags > 0 then
     return icons.active, 'up to date (' .. p.check.newer_tags[1] .. ' avail)', 'PackHelperActive'
   elseif p.up_to_date then
@@ -474,7 +477,16 @@ local function render()
 
       if expanded then
         local field_cont = win_width >= 48 and '                ' or '        '
-        local detail_specs = {
+        local detail_specs = {}
+        if p.manifest and type(p.manifest.description) == 'string' and p.manifest.description ~= '' then
+          detail_specs[#detail_specs + 1] = {
+            prefix = '      Desc:     ',
+            text = p.manifest.description,
+            cont = field_cont,
+            hl = 'PackHelperMuted',
+          }
+        end
+        vim.list_extend(detail_specs, {
           { prefix = '      Source:   ', text = p.src or '-', cont = field_cont, hl = 'PackHelperMuted' },
           {
             prefix = '      Path:     ',
@@ -494,7 +506,47 @@ local function render()
             cont = field_cont,
             hl = 'PackHelperMuted',
           },
-        }
+        })
+        if p.engine_warning then
+          detail_specs[#detail_specs + 1] = {
+            prefix = '      Engines:  ',
+            text = p.engine_warning,
+            cont = field_cont,
+            hl = 'PackHelperOutdated',
+          }
+        end
+        if p.dependencies and #p.dependencies > 0 then
+          local dep_parts = {}
+          for _, dep in ipairs(p.dependencies) do
+            local label = dep.name
+            if dep.version then
+              label = label .. ' (' .. dep.version .. ')'
+            end
+            if dep.status ~= 'ok' then
+              label = label .. ' [' .. dep.status .. ']'
+            end
+            dep_parts[#dep_parts + 1] = label
+          end
+          local has_missing = p.missing_deps and #p.missing_deps > 0
+          detail_specs[#detail_specs + 1] = {
+            prefix = '      Deps:     ',
+            text = table.concat(dep_parts, ', ') .. (has_missing and ' (press i to install)' or ''),
+            cont = field_cont,
+            hl = has_missing and 'PackHelperOutdated' or 'PackHelperMuted',
+          }
+        end
+        if p.required_by and #p.required_by > 0 then
+          local req_names = {}
+          for _, req in ipairs(p.required_by) do
+            req_names[#req_names + 1] = req.disabled and (req.name .. ' [disabled]') or req.name
+          end
+          detail_specs[#detail_specs + 1] = {
+            prefix = '      Req by:   ',
+            text = table.concat(req_names, ', '),
+            cont = field_cont,
+            hl = 'PackHelperMuted',
+          }
+        end
         if p.check and p.check.err then
           detail_specs[#detail_specs + 1] = {
             prefix = '      Error:    ',
@@ -569,6 +621,7 @@ local function render()
       { text = 'U update all', hl = 'PackHelperKey' },
       { text = 'c check', hl = 'PackHelperKey' },
       { text = 'a add', hl = 'PackHelperKey' },
+      { text = 'i install deps', hl = 'PackHelperKey' },
       { text = 'x disable/enable', hl = 'PackHelperKey' },
       { text = 'd delete', hl = 'PackHelperKey' },
       { text = 'C clean orphans', hl = 'PackHelperKey' },
@@ -1041,6 +1094,13 @@ local function bind_keymaps(buf)
   map('a', function()
     require('pack_helper').add()
   end, 'Add plugin')
+
+  map('i', function()
+    local p = current_plugin()
+    if p then
+      require('pack_helper').install_dependencies(p.name)
+    end
+  end, 'Install missing dependencies')
 
   map('c', function()
     start_spinner()

@@ -13,6 +13,7 @@ local defaults = {
   },
   default_host = 'https://github.com/',
   install_on_add = true,
+  install_dependencies = 'ask', -- 'ask' | 'auto' | 'ignore'
   open_config_on_add = true,
   delete_action = 'ask', -- 'ask' | 'delete' | 'disable'
   updates = {
@@ -65,6 +66,9 @@ function M.setup(opts)
   vim.validate('delete_action', cfg.delete_action, function(v)
     return v == 'ask' or v == 'delete' or v == 'disable'
   end, false, "'ask', 'delete', or 'disable'")
+  vim.validate('install_dependencies', cfg.install_dependencies, function(v)
+    return v == 'ask' or v == 'auto' or v == 'ignore'
+  end, false, "'ask', 'auto', or 'ignore'")
   vim.validate('updates.confirm', cfg.updates.confirm, 'boolean')
   vim.validate('updates.timeout', cfg.updates.timeout, function(v)
     return type(v) == 'number' and v >= 0

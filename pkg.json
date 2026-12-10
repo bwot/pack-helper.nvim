@@ -1,0 +1,7 @@
+{
+  "name": "pack-helper.nvim",
+  "description": "Native companion UI and config helper for Neovim's built-in vim.pack",
+  "engines": {
+    "nvim": ">=0.12.0"
+  }
+}

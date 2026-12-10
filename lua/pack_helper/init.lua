@@ -1,6 +1,7 @@
 local async = require 'pack_helper.async'
 local checker = require 'pack_helper.checker'
 local config = require 'pack_helper.config'
+local manifest_mod = require 'pack_helper.manifest'
 local scanner = require 'pack_helper.scanner'
 local spec_mod = require 'pack_helper.spec'
 local ui = require 'pack_helper.ui'
@@ -97,6 +98,132 @@ local function find_plugin_by_name(name)
     end
   end
   return nil
+end
+
+local function active_dependent_names(p)
+  local names = {}
+  for _, req in ipairs(p.required_by or {}) do
+    if req.active and not req.disabled then
+      names[#names + 1] = req.name
+    end
+  end
+  return names
+end
+
+--- @async
+local function resolve_and_install_deps(root_name, cfg, mode)
+  if mode == 'ignore' then
+    return 0
+  end
+
+  local visited = { [root_name] = true }
+  local queue = { root_name }
+  local confirmed = (mode == 'auto')
+  local installed_names = {}
+  local enabled_names = {}
+
+  while #queue > 0 do
+    local cur_name = table.remove(queue, 1)
+    local cur = find_plugin_by_name(cur_name)
+    local missing = cur and cur.missing_deps or {}
+
+    local pending = {}
+    for _, dep in ipairs(missing) do
+      local key = spec_mod.normalize_url(dep.src)
+      if key == '' then
+        key = dep.name
+      end
+      if not visited[key] and not visited[dep.name] then
+        pending[#pending + 1] = dep
+      end
+    end
+
+    if #pending > 0 then
+      if not confirmed then
+        local dep_labels = {}
+        for _, dep in ipairs(pending) do
+          local suffix = dep.status == 'disabled' and ' (disabled)' or ''
+          dep_labels[#dep_labels + 1] = dep.name .. suffix
+        end
+        local install_label = ('Install/enable %d dependency(ies): %s'):format(
+          #pending,
+          table.concat(dep_labels, ', ')
+        )
+        local choice = ui.select_async({ install_label, 'Skip' }, {
+          title = ('%s has missing dependencies'):format(cur_name),
+        })
+        if choice ~= install_label then
+          return 0
+        end
+        confirmed = true
+      end
+
+      for _, dep in ipairs(pending) do
+        local key = spec_mod.normalize_url(dep.src)
+        if key ~= '' then
+          visited[key] = true
+        end
+        visited[dep.name] = true
+
+        if dep.status == 'disabled' and dep.plugin and dep.plugin.config then
+          local res, err = writer.enable(dep.plugin.config)
+          if res then
+            if res.renamed and not dep.plugin.active then
+              pcall(dofile, res.file)
+            end
+            if not dep.plugin.installed and cfg.install_on_add then
+              pcall(vim.pack.add, { spec_mod.to_vim_pack_spec(dep.spec) }, { confirm = false })
+            end
+            enabled_names[#enabled_names + 1] = dep.name
+            queue[#queue + 1] = dep.name
+          else
+            vim.notify(('pack-helper: failed to enable dependency %s: %s'):format(dep.name, tostring(err)), vim.log.levels.ERROR)
+          end
+        else
+          local ok_dep = true
+          if cfg.install_on_add then
+            vim.notify(('pack-helper: installing dependency %s...'):format(dep.name), vim.log.levels.INFO)
+            local ok_add, add_err = pcall(vim.pack.add, { spec_mod.to_vim_pack_spec(dep.spec) }, { confirm = false })
+            if not ok_add then
+              ok_dep = false
+              vim.notify(
+                ('pack-helper: failed to install dependency %s: %s'):format(dep.name, tostring(add_err)),
+                vim.log.levels.ERROR
+              )
+            end
+          end
+
+          if ok_dep then
+            local res, write_err = writer.add_plugin(dep.spec, cfg)
+            if res then
+              installed_names[#installed_names + 1] = dep.name
+              queue[#queue + 1] = dep.name
+            else
+              vim.notify(
+                ('pack-helper: failed to write config for dependency %s: %s'):format(dep.name, tostring(write_err)),
+                vim.log.levels.ERROR
+              )
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local total = #installed_names + #enabled_names
+  if total > 0 then
+    local parts = {}
+    if #installed_names > 0 then
+      parts[#parts + 1] = 'added ' .. table.concat(installed_names, ', ')
+    end
+    if #enabled_names > 0 then
+      parts[#parts + 1] = 'enabled ' .. table.concat(enabled_names, ', ')
+    end
+    vim.notify('pack-helper: dependencies ' .. table.concat(parts, '; '), vim.log.levels.INFO)
+    ui.refresh()
+  end
+
+  return total
 end
 
 --- Configure `pack-helper.nvim`.
@@ -223,6 +350,7 @@ function M.get_plugins()
   table.sort(result, function(a, b)
     return a.name:lower() < b.name:lower()
   end)
+  manifest_mod.attach(result, cfg.default_host)
   return result
 end
 
@@ -310,11 +438,45 @@ function M.add(input)
       vim.log.levels.INFO
     )
 
+    if cfg.install_dependencies ~= 'ignore' then
+      resolve_and_install_deps(parsed.name, cfg, cfg.install_dependencies)
+    end
+
     if cfg.open_config_on_add then
       ui.close()
       vim.cmd.edit(vim.fn.fnameescape(res.file))
       pcall(vim.api.nvim_win_set_cursor, 0, { res.line or 1, 0 })
     end
+  end)
+end
+
+--- Install or re-enable missing `pkg.json` dependencies for a plugin.
+--- @param name? string
+function M.install_dependencies(name)
+  async.run('pack_helper.install_dependencies', function()
+    local cfg = config.get()
+    local p
+    if name then
+      p = find_plugin_by_name(name)
+      if not p then
+        vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+        return
+      end
+    else
+      p = pick_plugin_async('Install dependencies for:', function(item)
+        return item.missing_deps and #item.missing_deps > 0
+      end)
+      if not p then
+        return
+      end
+    end
+
+    if not p.missing_deps or #p.missing_deps == 0 then
+      vim.notify(('pack-helper: %s has no missing dependencies'):format(p.name), vim.log.levels.INFO)
+      return
+    end
+
+    resolve_and_install_deps(p.name, cfg, 'ask')
   end)
 end
 
@@ -498,6 +660,18 @@ function M.disable(name)
       vim.notify(('pack-helper: %s is already disabled'):format(p.name), vim.log.levels.INFO)
       return
     end
+
+    local dependents = active_dependent_names(p)
+    if #dependents > 0 then
+      local confirm_label = 'Disable ' .. p.name .. ' anyway'
+      local choice = ui.select_async({ confirm_label, 'Cancel' }, {
+        title = ('%s is required by %s'):format(p.name, table.concat(dependents, ', ')),
+      })
+      if choice ~= confirm_label then
+        return
+      end
+    end
+
     local res, err = writer.disable(p.config, cfg)
     if not res then
       vim.notify('pack-helper: ' .. tostring(err), vim.log.levels.ERROR)
@@ -595,6 +769,17 @@ function M.delete(name)
     else
       p = pick_plugin_async('Delete plugin:', nil)
       if not p then
+        return
+      end
+    end
+
+    local dependents = active_dependent_names(p)
+    if #dependents > 0 then
+      local confirm_label = 'Continue deleting ' .. p.name
+      local choice = ui.select_async({ confirm_label, 'Cancel' }, {
+        title = ('%s is required by %s'):format(p.name, table.concat(dependents, ', ')),
+      })
+      if choice ~= confirm_label then
         return
       end
     end
