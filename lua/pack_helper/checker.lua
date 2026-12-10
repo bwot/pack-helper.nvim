@@ -1,10 +1,14 @@
+local async = require 'pack_helper.async'
 local config = require 'pack_helper.config'
 
 local M = {}
 
+local has_progress = vim.fn.has 'nvim-0.13' == 1
+
 local state = {
   results = {},
   running = false,
+  task = nil,
   progress = { done = 0, total = 0, current = nil },
   last_checked = nil,
   callbacks = {},
@@ -21,18 +25,29 @@ local function clean_env()
   return env
 end
 
-local function git_async(args, cwd, cb)
+local function emit_progress(status, message, percent)
+  if not has_progress then
+    return
+  end
+  pcall(vim.api.nvim_echo, { { message } }, false, {
+    id = 'pack-helper.check',
+    kind = 'progress',
+    source = 'pack-helper',
+    title = 'Checking plugins',
+    status = status,
+    percent = percent,
+  })
+end
+
+--- @async
+local function git(args, cwd)
   local cmd = vim.list_extend({ 'git', '-c', 'gc.auto=0' }, args)
-  vim.system(cmd, { cwd = cwd, text = true, env = clean_env(), clear_env = true }, function(res)
-    vim.schedule(function()
-      if res.code ~= 0 then
-        local msg = vim.trim(res.stderr or res.stdout or 'git command failed')
-        cb(false, msg)
-      else
-        cb(true, (res.stdout or ''):gsub('\n+$', ''))
-      end
-    end)
-  end)
+  local res = async.system(cmd, { cwd = cwd, text = true, env = clean_env(), clear_env = true })
+  if res.code ~= 0 then
+    local msg = vim.trim(res.stderr or res.stdout or 'git command failed')
+    return false, msg
+  end
+  return true, (res.stdout or ''):gsub('\n+$', '')
 end
 
 local function parse_semver(tag)
@@ -57,223 +72,188 @@ local function find_latest_matching_tag(tags, range)
   return best_tag
 end
 
-local function collect_newer_semver_tags(tags, cwd, sha_head, cb)
+--- @async
+local function collect_newer_semver_tags(tags, cwd, sha_head)
   local all_semver = vim.tbl_filter(function(t)
     return parse_semver(t) ~= nil
   end, tags)
   if #all_semver == 0 then
-    cb {}
-    return
+    return {}
   end
 
-  git_async({ 'tag', '--list', '--points-at', sha_head }, cwd, function(ok_cur, cur_out)
-    git_async({ 'tag', '--list', '--no-contains', sha_head }, cwd, function(ok_old, old_out)
-      local past = {}
-      if ok_cur and cur_out ~= '' then
-        vim.list_extend(past, vim.split(cur_out, '\n', { trimempty = true }))
-      end
-      if ok_old and old_out ~= '' then
-        vim.list_extend(past, vim.split(old_out, '\n', { trimempty = true }))
-      end
+  local ok_cur, cur_out = git({ 'tag', '--list', '--points-at', sha_head }, cwd)
+  local ok_old, old_out = git({ 'tag', '--list', '--no-contains', sha_head }, cwd)
 
-      local best_past
-      for _, t in ipairs(past) do
-        local pv = parse_semver(t)
-        if pv and (not best_past or pv > best_past) then
-          best_past = pv
-        end
-      end
-      if not best_past then
-        cb {}
-        return
-      end
+  local past = {}
+  if ok_cur and cur_out ~= '' then
+    vim.list_extend(past, vim.split(cur_out, '\n', { trimempty = true }))
+  end
+  if ok_old and old_out ~= '' then
+    vim.list_extend(past, vim.split(old_out, '\n', { trimempty = true }))
+  end
 
-      local newer = {}
-      for _, t in ipairs(all_semver) do
-        local tv = parse_semver(t)
-        if tv and tv > best_past then
-          newer[#newer + 1] = t
-        end
-      end
-      table.sort(newer, function(a, b)
-        return parse_semver(a) > parse_semver(b)
-      end)
-      cb(newer)
-    end)
+  local best_past
+  for _, t in ipairs(past) do
+    local pv = parse_semver(t)
+    if pv and (not best_past or pv > best_past) then
+      best_past = pv
+    end
+  end
+  if not best_past then
+    return {}
+  end
+
+  local newer = {}
+  for _, t in ipairs(all_semver) do
+    local tv = parse_semver(t)
+    if tv and tv > best_past then
+      newer[#newer + 1] = t
+    end
+  end
+  table.sort(newer, function(a, b)
+    return parse_semver(a) > parse_semver(b)
   end)
+  return newer
 end
 
-local function resolve_target_ref(plug, cwd, cb)
+--- @async
+local function resolve_target_ref(plug, cwd)
   local version = plug.spec.version
   if version == nil then
-    git_async({ 'rev-parse', '--abbrev-ref', 'origin/HEAD' }, cwd, function(ok, out)
-      if not ok or out == '' then
-        cb(false, 'Unable to determine default branch (origin/HEAD)')
-        return
-      end
-      local branch = out:gsub('^origin/', '')
-      cb(true, 'origin/' .. branch, branch, nil)
-    end)
-    return
+    local ok, out = git({ 'rev-parse', '--abbrev-ref', 'origin/HEAD' }, cwd)
+    if not ok or out == '' then
+      return false, 'Unable to determine default branch (origin/HEAD)'
+    end
+    local branch = out:gsub('^origin/', '')
+    return true, 'origin/' .. branch, branch, nil
   end
 
   if type(version) == 'string' then
-    git_async({ 'rev-parse', '--verify', '--quiet', 'origin/' .. version }, cwd, function(ok_branch)
-      if ok_branch then
-        cb(true, 'origin/' .. version, version, nil)
-      else
-        cb(true, version, version, nil)
-      end
-    end)
-    return
+    local ok_branch = git({ 'rev-parse', '--verify', '--quiet', 'origin/' .. version }, cwd)
+    if ok_branch then
+      return true, 'origin/' .. version, version, nil
+    end
+    return true, version, version, nil
   end
 
   if is_version_range(version) then
-    git_async({ 'tag', '--list', '--sort=-v:refname' }, cwd, function(ok_tags, out)
-      if not ok_tags then
-        cb(false, 'Failed to list git tags: ' .. out)
-        return
-      end
-      local tags = out == '' and {} or vim.split(out, '\n', { trimempty = true })
-      local matched = find_latest_matching_tag(tags, version)
-      if not matched then
-        cb(false, 'No semver tag satisfies version constraint ' .. tostring(version))
-        return
-      end
-      cb(true, matched, matched, tags)
-    end)
-    return
+    local ok_tags, out = git({ 'tag', '--list', '--sort=-v:refname' }, cwd)
+    if not ok_tags then
+      return false, 'Failed to list git tags: ' .. out
+    end
+    local tags = out == '' and {} or vim.split(out, '\n', { trimempty = true })
+    local matched = find_latest_matching_tag(tags, version)
+    if not matched then
+      return false, 'No semver tag satisfies version constraint ' .. tostring(version)
+    end
+    return true, matched, matched, tags
   end
 
-  cb(false, 'Unsupported version spec')
+  return false, 'Unsupported version spec'
 end
 
-local function check_one_plugin(plug, cb)
+--- @async
+local function check_one_plugin(plug)
   local name = plug.spec.name
   local cwd = plug.path
   local now = os.time()
 
   if vim.fn.isdirectory(cwd) == 0 then
-    cb {
+    return {
       name = name,
       status = 'error',
       err = 'Plugin directory missing on disk',
       checked_at = now,
     }
-    return
   end
 
-  git_async(
-    { 'fetch', '--quiet', '--tags', '--force', '--recurse-submodules=yes', 'origin' },
-    cwd,
-    function(ok_fetch, fetch_err)
-      if not ok_fetch then
-        cb {
-          name = name,
-          status = 'error',
-          err = fetch_err,
-          checked_at = now,
-        }
-        return
-      end
+  local ok_fetch, fetch_err =
+    git({ 'fetch', '--quiet', '--tags', '--force', '--recurse-submodules=yes', 'origin' }, cwd)
+  if not ok_fetch then
+    return {
+      name = name,
+      status = 'error',
+      err = fetch_err,
+      checked_at = now,
+    }
+  end
 
-      git_async({ 'rev-list', '-1', 'HEAD' }, cwd, function(ok_head, sha_head)
-        if not ok_head then
-          cb {
-            name = name,
-            status = 'error',
-            err = sha_head,
-            checked_at = now,
-          }
-          return
-        end
+  local ok_head, sha_head = git({ 'rev-list', '-1', 'HEAD' }, cwd)
+  if not ok_head then
+    return {
+      name = name,
+      status = 'error',
+      err = sha_head,
+      checked_at = now,
+    }
+  end
 
-        resolve_target_ref(plug, cwd, function(ok_ref, target_ref_or_err, version_str, cached_tags)
-          if not ok_ref then
-            cb {
-              name = name,
-              status = 'error',
-              sha_head = sha_head,
-              err = target_ref_or_err,
-              checked_at = now,
-            }
-            return
-          end
+  local ok_ref, target_ref_or_err, version_str, cached_tags = resolve_target_ref(plug, cwd)
+  if not ok_ref then
+    return {
+      name = name,
+      status = 'error',
+      sha_head = sha_head,
+      err = target_ref_or_err,
+      checked_at = now,
+    }
+  end
 
-          git_async({ 'rev-list', '-1', target_ref_or_err }, cwd, function(ok_target, sha_target)
-            if not ok_target then
-              cb {
-                name = name,
-                status = 'error',
-                sha_head = sha_head,
-                version_str = version_str,
-                err = sha_target,
-                checked_at = now,
-              }
-              return
-            end
+  local ok_target, sha_target = git({ 'rev-list', '-1', target_ref_or_err }, cwd)
+  if not ok_target then
+    return {
+      name = name,
+      status = 'error',
+      sha_head = sha_head,
+      version_str = version_str,
+      err = sha_target,
+      checked_at = now,
+    }
+  end
 
-            if sha_head == sha_target then
-              local finish_same = function(newer_tags)
-                cb {
-                  name = name,
-                  status = 'up_to_date',
-                  sha_head = sha_head,
-                  sha_target = sha_target,
-                  version_str = version_str,
-                  behind = 0,
-                  ahead = 0,
-                  commits = {},
-                  newer_tags = newer_tags or {},
-                  checked_at = now,
-                }
-              end
-              if cached_tags then
-                collect_newer_semver_tags(cached_tags, cwd, sha_head, finish_same)
-              else
-                finish_same {}
-              end
-              return
-            end
+  if sha_head == sha_target then
+    local newer_tags = cached_tags and collect_newer_semver_tags(cached_tags, cwd, sha_head) or {}
+    return {
+      name = name,
+      status = 'up_to_date',
+      sha_head = sha_head,
+      sha_target = sha_target,
+      version_str = version_str,
+      behind = 0,
+      ahead = 0,
+      commits = {},
+      newer_tags = newer_tags,
+      checked_at = now,
+    }
+  end
 
-            local range_ahead = sha_head .. '..' .. sha_target
-            local range_behind = sha_target .. '..' .. sha_head
-            git_async({ 'rev-list', '--count', range_ahead }, cwd, function(ok_cnt, cnt_out)
-              local behind = ok_cnt and (tonumber(cnt_out) or 0) or 0
-              git_async({ 'rev-list', '--count', range_behind }, cwd, function(ok_ah, ah_out)
-                local ahead = ok_ah and (tonumber(ah_out) or 0) or 0
-                git_async(
-                  { 'log', '--pretty=format:%h %s', '--max-count=20', range_ahead },
-                  cwd,
-                  function(ok_log, log_out)
-                    local commits = (ok_log and log_out ~= '') and vim.split(log_out, '\n', { trimempty = true }) or {}
-                    cb {
-                      name = name,
-                      status = 'outdated',
-                      sha_head = sha_head,
-                      sha_target = sha_target,
-                      version_str = version_str,
-                      behind = behind,
-                      ahead = ahead,
-                      commits = commits,
-                      newer_tags = {},
-                      checked_at = now,
-                    }
-                  end
-                )
-              end)
-            end)
-          end)
-        end)
-      end)
-    end
-  )
+  local range_ahead = sha_head .. '..' .. sha_target
+  local range_behind = sha_target .. '..' .. sha_head
+  local ok_cnt, cnt_out = git({ 'rev-list', '--count', range_ahead }, cwd)
+  local behind = ok_cnt and (tonumber(cnt_out) or 0) or 0
+  local ok_ah, ah_out = git({ 'rev-list', '--count', range_behind }, cwd)
+  local ahead = ok_ah and (tonumber(ah_out) or 0) or 0
+  local ok_log, log_out = git({ 'log', '--pretty=format:%h %s', '--max-count=20', range_ahead }, cwd)
+  local commits = (ok_log and log_out ~= '') and vim.split(log_out, '\n', { trimempty = true }) or {}
+
+  return {
+    name = name,
+    status = 'outdated',
+    sha_head = sha_head,
+    sha_target = sha_target,
+    version_str = version_str,
+    behind = behind,
+    ahead = ahead,
+    commits = commits,
+    newer_tags = {},
+    checked_at = now,
+  }
 end
 
 --- Persist check results and timestamp to Neovim state directory.
 function M.save_cache()
   local path = cache_path()
-  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  pcall(vim.fn.mkdir, vim.fs.dirname(path), 'p')
   local payload = {
     last_checked = state.last_checked,
     results = state.results,
@@ -299,7 +279,9 @@ function M.load_cache()
 end
 
 --- Run an asynchronous, non-destructive update check across installed `vim.pack` plugins.
---- @param opts? table `{ startup?: boolean, force?: boolean, silent?: boolean, on_progress?: fun(p: table), on_done?: fun(results: table) }`
+--- Always returns a task handle (`vim.async.Task` on Neovim 0.13+) that resolves to the results table.
+--- @param opts? table `{ startup?: boolean, force?: boolean, silent?: boolean, on_progress?: fun(p: table, res: table), on_done?: fun(results: table) }`
+--- @return table task
 function M.check(opts)
   opts = opts or {}
   local cfg = config.get()
@@ -319,7 +301,9 @@ function M.check(opts)
       if opts.on_done then
         opts.on_done(state.results)
       end
-      return
+      return async.run(function()
+        return state.results
+      end)
     end
   end
 
@@ -327,8 +311,8 @@ function M.check(opts)
     state.callbacks[#state.callbacks + 1] = opts.on_done
   end
 
-  if state.running then
-    return
+  if state.running and state.task then
+    return state.task
   end
 
   local ok_get, installed = pcall(vim.pack.get, nil, { info = false })
@@ -341,25 +325,83 @@ function M.check(opts)
     for _, cb in ipairs(cbs) do
       cb(state.results)
     end
-    return
+    return async.run(function()
+      return state.results
+    end)
   end
 
   state.running = true
   state.progress = { done = 0, total = #installed, current = nil }
+  emit_progress('running', ('Checking 0/%d plugins'):format(#installed), 0)
 
-  local next_idx = 1
-  local active_workers = 0
   local max_workers = math.max(1, math.min(cfg.updates.concurrency or 8, #installed))
+  local timeout_ms = cfg.updates.timeout or 0
+  local completed_normally = false
 
-  local function finish_all()
+  local task = async.run('pack_helper.check', function()
+    local sem = async.semaphore(max_workers)
+    local tasks = {}
+
+    for _, plug in ipairs(installed) do
+      tasks[#tasks + 1] = async.run(function()
+        return sem:with(function()
+          state.progress.current = plug.spec.name
+          if timeout_ms > 0 then
+            local sub = async.run(check_one_plugin, plug)
+            local ok_t, res_or_err = pcall(async.timeout, timeout_ms, sub)
+            if ok_t then
+              return res_or_err
+            end
+            if res_or_err == 'timeout' then
+              return {
+                name = plug.spec.name,
+                status = 'error',
+                err = ('Timed out after %ds'):format(math.ceil(timeout_ms / 1000)),
+                checked_at = os.time(),
+              }
+            end
+            error(res_or_err, 0)
+          end
+          return check_one_plugin(plug)
+        end)
+      end)
+    end
+
+    local next_task = async.iter(tasks)
+    while true do
+      local done_task = next_task()
+      if done_task == nil then
+        break
+      end
+      local result = async.await(done_task)
+      state.results[result.name] = result
+      state.progress.done = state.progress.done + 1
+
+      local pct = math.floor((state.progress.done / state.progress.total) * 100)
+      emit_progress(
+        'running',
+        ('Checked %d/%d (%s)'):format(state.progress.done, state.progress.total, result.name),
+        pct
+      )
+
+      if opts.on_progress then
+        opts.on_progress(state.progress, result)
+      end
+    end
+
+    completed_normally = true
     state.running = false
+    state.task = nil
     state.progress.current = nil
     state.last_checked = os.time()
     M.save_cache()
+
+    local outdated = M.outdated_count()
+    local done_msg = outdated > 0 and ('%d plugin update(s) available'):format(outdated) or 'All plugins up to date'
+    emit_progress('success', done_msg, 100)
     vim.api.nvim_exec_autocmds('User', { pattern = 'PackHelperUpdateCheckDone' })
 
     if not opts.silent and cfg.updates.notify then
-      local outdated = M.outdated_count()
       if outdated > 0 then
         vim.notify(('pack-helper: %d plugin update(s) available'):format(outdated), vim.log.levels.INFO)
       else
@@ -372,34 +414,25 @@ function M.check(opts)
     for _, cb in ipairs(cbs) do
       cb(state.results)
     end
-  end
 
-  local function spawn_next()
-    while active_workers < max_workers and next_idx <= #installed do
-      local plug = installed[next_idx]
-      next_idx = next_idx + 1
-      active_workers = active_workers + 1
-      state.progress.current = plug.spec.name
+    return state.results
+  end)
 
-      check_one_plugin(plug, function(result)
-        state.results[result.name] = result
-        state.progress.done = state.progress.done + 1
-        active_workers = active_workers - 1
+  state.task = task
 
-        if opts.on_progress then
-          opts.on_progress(state.progress, result)
-        end
-
-        if state.progress.done >= state.progress.total then
-          finish_all()
-        else
-          spawn_next()
-        end
-      end)
+  task:on_complete(function()
+    if not completed_normally then
+      state.running = false
+      if state.task == task then
+        state.task = nil
+      end
+      state.progress.current = nil
+      state.callbacks = {}
+      emit_progress('cancel', 'Update check cancelled', nil)
     end
-  end
+  end)
 
-  spawn_next()
+  return task
 end
 
 function M.get_result(name)

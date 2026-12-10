@@ -21,6 +21,7 @@ local defaults = {
     check_interval = 86400,
     notify = true,
     concurrency = 8,
+    timeout = 30000,
   },
   ui = {
     border = 'rounded',
@@ -65,6 +66,9 @@ function M.setup(opts)
     return v == 'ask' or v == 'delete' or v == 'disable'
   end, false, "'ask', 'delete', or 'disable'")
   vim.validate('updates.confirm', cfg.updates.confirm, 'boolean')
+  vim.validate('updates.timeout', cfg.updates.timeout, function(v)
+    return type(v) == 'number' and v >= 0
+  end, false, 'non-negative number')
 
   cfg.config.dir = normalize_path(cfg.config.dir)
   cfg.config.file = normalize_path(cfg.config.file)

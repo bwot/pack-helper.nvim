@@ -7,7 +7,7 @@ A simple, native-only companion UI and config helper for Neovim 0.12+'s built-in
 ## Features
 
 - **Floating dashboard**: Browse installed, outdated, disabled, and orphaned plugins with tabs, search, expandable details, and a responsive layout for narrow terminals.
-- **Async update checks**: Fetch remotes in the background via `git`, respect semver ranges (`vim.version.range`), preview pending commits, and apply updates with native `vim.pack.update()`.
+- **Async update checks**: Fetch remotes in the background via `git` (using native `vim.async` + `Progress` events on Neovim 0.13+, with a built-in coroutine fallback on 0.12), respect semver ranges (`vim.version.range`), preview pending commits, and apply updates with native `vim.pack.update()`.
 - **Add plugins by prompt**: Enter `owner/repo`, `owner/repo@version` (e.g. `saghen/blink.cmp@1.*`), or a full Git URL. Checks for duplicates first, installs immediately, and updates your config.
 - **Flexible config layout**: Works with either one file per plugin (`plugin/*.lua`, default) or a single file (`lua/plugins.lua`) in `append`, `prepend`, or `alphabetical` order.
 - **Disable, delete, and clean**: Rename single-plugin files (`foo.lua` ↔ `foo.lua.disabled`), comment/uncomment shared entries, choose what happens to config on delete, and clean up orphaned plugins.
@@ -152,6 +152,7 @@ require('pack_helper').setup {
     check_interval = 86400, -- throttle seconds for startup checks (24h)
     notify = true, -- show notification when checks finish
     concurrency = 8, -- parallel git fetch jobs
+    timeout = 30000, -- per-plugin check timeout in ms (0 to disable)
   },
   ui = {
     border = 'rounded',

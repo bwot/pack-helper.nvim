@@ -1,3 +1,4 @@
+local async = require 'pack_helper.async'
 local checker = require 'pack_helper.checker'
 local config = require 'pack_helper.config'
 local scanner = require 'pack_helper.scanner'
@@ -69,26 +70,24 @@ local function show_require_warnings(warnings, verb)
   )
 end
 
-local function pick_plugin(prompt, filter_fn, cb)
+--- @async
+local function pick_plugin_async(prompt, filter_fn)
   local list = M.get_plugins()
   if filter_fn then
     list = vim.tbl_filter(filter_fn, list)
   end
   if #list == 0 then
     vim.notify('pack-helper: no matching plugins found', vim.log.levels.INFO)
-    return
+    return nil
   end
-  ui.select(list, {
+  local choice = ui.select_async(list, {
     title = prompt,
     format_item = function(p)
       local tag = p.disabled and 'disabled' or (p.orphaned and 'orphaned' or (p.outdated and 'outdated' or 'active'))
       return ('%s [%s]'):format(p.name, tag)
     end,
-  }, function(choice)
-    if choice then
-      cb(choice)
-    end
-  end)
+  })
+  return choice
 end
 
 local function find_plugin_by_name(name)
@@ -109,9 +108,10 @@ function M.setup(opts)
   if cfg.updates.check_on_startup and not startup_hook_registered then
     startup_hook_registered = true
     local function schedule_startup_check()
-      vim.defer_fn(function()
+      async.run('pack_helper.startup_check', function()
+        async.sleep(500)
         M.check { startup = true, silent = not cfg.updates.notify }
-      end, 500)
+      end)
     end
     if vim.v.vim_did_enter == 1 then
       schedule_startup_check()
@@ -245,9 +245,16 @@ end
 --- Add a plugin by repository address or `owner/repo[@version]` shorthand.
 --- @param input? string
 function M.add(input)
-  local cfg = config.get()
+  async.run('pack_helper.add', function()
+    local cfg = config.get()
+    local raw = input
+    if not raw or vim.trim(raw) == '' then
+      raw = ui.input_async { title = 'Add plugin (owner/repo[@version] or URL)' }
+      if not raw or vim.trim(raw) == '' then
+        return
+      end
+    end
 
-  local function perform_add(raw)
     local parsed, parse_err = spec_mod.parse(raw, cfg.default_host)
     if not parsed then
       vim.notify('pack-helper: ' .. tostring(parse_err), vim.log.levels.ERROR)
@@ -267,13 +274,12 @@ function M.add(input)
 
     if match then
       if match.disabled then
-        ui.select({ 'Re-enable ' .. match.name, 'Cancel' }, {
+        local choice = ui.select_async({ 'Re-enable ' .. match.name, 'Cancel' }, {
           title = ('%s already exists in config (disabled)'):format(match.name),
-        }, function(choice)
-          if choice and vim.startswith(choice, 'Re-enable') then
-            M.enable(match.name)
-          end
-        end)
+        })
+        if choice and vim.startswith(choice, 'Re-enable') then
+          M.enable(match.name)
+        end
         return
       end
       local loc = match.config
@@ -309,24 +315,15 @@ function M.add(input)
       vim.cmd.edit(vim.fn.fnameescape(res.file))
       pcall(vim.api.nvim_win_set_cursor, 0, { res.line or 1, 0 })
     end
-  end
-
-  if input and vim.trim(input) ~= '' then
-    perform_add(input)
-    return
-  end
-
-  ui.input({ title = 'Add plugin (owner/repo[@version] or URL)' }, function(entered)
-    if entered and vim.trim(entered) ~= '' then
-      perform_add(entered)
-    end
   end)
 end
 
 --- Run async non-destructive update check.
+--- Returns a task handle (`vim.async.Task` on Neovim 0.13+) that resolves to the results table.
 --- @param opts? table
+--- @return table task
 function M.check(opts)
-  checker.check(opts)
+  return checker.check(opts)
 end
 
 --- Update plugins via native `vim.pack.update()`.
@@ -475,8 +472,24 @@ end
 --- Disable a plugin's config entry.
 --- @param name? string
 function M.disable(name)
-  local cfg = config.get()
-  local function do_disable(p)
+  async.run('pack_helper.disable', function()
+    local cfg = config.get()
+    local p
+    if name then
+      p = find_plugin_by_name(name)
+      if not p then
+        vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+        return
+      end
+    else
+      p = pick_plugin_async('Disable plugin:', function(item)
+        return item.config ~= nil and not item.disabled
+      end)
+      if not p then
+        return
+      end
+    end
+
     if not p.config then
       vim.notify(('pack-helper: %s has no config entry to disable'):format(p.name), vim.log.levels.WARN)
       return
@@ -494,27 +507,29 @@ function M.disable(name)
     local msg = p.active and ('Disabled %s (restart Neovim to unload)'):format(p.name) or ('Disabled %s'):format(p.name)
     vim.notify('pack-helper: ' .. msg, vim.log.levels.INFO)
     ui.refresh()
-  end
-
-  if name then
-    local p = find_plugin_by_name(name)
-    if not p then
-      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
-      return
-    end
-    do_disable(p)
-    return
-  end
-
-  pick_plugin('Disable plugin:', function(p)
-    return p.config ~= nil and not p.disabled
-  end, do_disable)
+  end)
 end
 
 --- Enable a disabled plugin's config entry.
 --- @param name? string
 function M.enable(name)
-  local function do_enable(p)
+  async.run('pack_helper.enable', function()
+    local p
+    if name then
+      p = find_plugin_by_name(name)
+      if not p then
+        vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+        return
+      end
+    else
+      p = pick_plugin_async('Enable plugin:', function(item)
+        return item.disabled
+      end)
+      if not p then
+        return
+      end
+    end
+
     if not p.config then
       vim.notify(('pack-helper: %s has no config entry'):format(p.name), vim.log.levels.WARN)
       return
@@ -534,57 +549,86 @@ function M.enable(name)
     end
     vim.notify(('pack-helper: enabled %s (run :restart if not yet active)'):format(p.name), vim.log.levels.INFO)
     ui.refresh()
-  end
-
-  if name then
-    local p = find_plugin_by_name(name)
-    if not p then
-      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
-      return
-    end
-    do_enable(p)
-    return
-  end
-
-  pick_plugin('Enable plugin:', function(p)
-    return p.disabled
-  end, do_enable)
+  end)
 end
 
 --- Toggle disabled state for a plugin.
 --- @param name? string
 function M.toggle_disabled(name)
-  if not name then
-    pick_plugin('Toggle plugin:', function(p)
-      return p.config ~= nil
-    end, function(p)
-      if p.disabled then
-        M.enable(p.name)
-      else
-        M.disable(p.name)
+  async.run('pack_helper.toggle_disabled', function()
+    local p
+    if name then
+      p = find_plugin_by_name(name)
+      if not p then
+        vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+        return
       end
-    end)
-    return
-  end
+    else
+      p = pick_plugin_async('Toggle plugin:', function(item)
+        return item.config ~= nil
+      end)
+      if not p then
+        return
+      end
+    end
 
-  local p = find_plugin_by_name(name)
-  if not p then
-    vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
-    return
-  end
-  if p.disabled then
-    M.enable(p.name)
-  else
-    M.disable(p.name)
-  end
+    if p.disabled then
+      M.enable(p.name)
+    else
+      M.disable(p.name)
+    end
+  end)
 end
 
 --- Delete a plugin from disk and handle its config per `delete_action`.
 --- @param name? string
 function M.delete(name)
-  local cfg = config.get()
+  async.run('pack_helper.delete', function()
+    local cfg = config.get()
+    local p
+    if name then
+      p = find_plugin_by_name(name)
+      if not p then
+        vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
+        return
+      end
+    else
+      p = pick_plugin_async('Delete plugin:', nil)
+      if not p then
+        return
+      end
+    end
 
-  local function execute_delete(p, mode)
+    local mode = cfg.delete_action
+    if mode ~= 'delete' and mode ~= 'disable' then
+      local choices
+      if p.config then
+        choices = {
+          'Delete plugin and config',
+          'Delete plugin and disable config',
+          'Delete plugin from disk only',
+          'Cancel',
+        }
+      else
+        choices = {
+          'Delete plugin from disk',
+          'Cancel',
+        }
+      end
+
+      local choice = ui.select_async(choices, { title = ('Delete %s'):format(p.name) })
+      if not choice or choice == 'Cancel' then
+        return
+      end
+      if choice == 'Delete plugin and config' then
+        mode = 'delete'
+      elseif choice == 'Delete plugin and disable config' then
+        mode = 'disable'
+      else
+        mode = 'disk_only'
+      end
+    end
+
     if p.installed then
       local ok_del, del_err = pcall(vim.pack.del, { p.name }, { force = true })
       if not ok_del then
@@ -613,75 +657,26 @@ function M.delete(name)
     local suffix = p.active and ' (restart Neovim to finish unloading)' or ''
     vim.notify(('pack-helper: deleted %s%s'):format(p.name, suffix), vim.log.levels.INFO)
     ui.refresh()
-  end
-
-  local function handle_plugin(p)
-    if cfg.delete_action == 'delete' then
-      execute_delete(p, 'delete')
-      return
-    elseif cfg.delete_action == 'disable' then
-      execute_delete(p, 'disable')
-      return
-    end
-
-    local choices
-    if p.config then
-      choices = {
-        'Delete plugin and config',
-        'Delete plugin and disable config',
-        'Delete plugin from disk only',
-        'Cancel',
-      }
-    else
-      choices = {
-        'Delete plugin from disk',
-        'Cancel',
-      }
-    end
-
-    ui.select(choices, { title = ('Delete %s'):format(p.name) }, function(choice)
-      if not choice or choice == 'Cancel' then
-        return
-      end
-      if choice == 'Delete plugin and config' then
-        execute_delete(p, 'delete')
-      elseif choice == 'Delete plugin and disable config' then
-        execute_delete(p, 'disable')
-      else
-        execute_delete(p, 'disk_only')
-      end
-    end)
-  end
-
-  if name then
-    local p = find_plugin_by_name(name)
-    if not p then
-      vim.notify('pack-helper: unknown plugin: ' .. name, vim.log.levels.ERROR)
-      return
-    end
-    handle_plugin(p)
-    return
-  end
-
-  pick_plugin('Delete plugin:', nil, handle_plugin)
+  end)
 end
 
 --- Remove orphaned plugins (installed on disk, inactive, not in config, not disabled).
 function M.clean()
-  local orphaned = {}
-  for _, p in ipairs(M.get_plugins()) do
-    if p.orphaned then
-      orphaned[#orphaned + 1] = p.name
+  async.run('pack_helper.clean', function()
+    local orphaned = {}
+    for _, p in ipairs(M.get_plugins()) do
+      if p.orphaned then
+        orphaned[#orphaned + 1] = p.name
+      end
     end
-  end
 
-  if #orphaned == 0 then
-    vim.notify('pack-helper: no orphaned plugins to clean', vim.log.levels.INFO)
-    return
-  end
+    if #orphaned == 0 then
+      vim.notify('pack-helper: no orphaned plugins to clean', vim.log.levels.INFO)
+      return
+    end
 
-  local label = ('Delete %d orphaned plugin(s): %s'):format(#orphaned, table.concat(orphaned, ', '))
-  ui.select({ label, 'Cancel' }, { title = 'Clean orphaned plugins' }, function(choice)
+    local label = ('Delete %d orphaned plugin(s): %s'):format(#orphaned, table.concat(orphaned, ', '))
+    local choice = ui.select_async({ label, 'Cancel' }, { title = 'Clean orphaned plugins' })
     if choice ~= label then
       return
     end

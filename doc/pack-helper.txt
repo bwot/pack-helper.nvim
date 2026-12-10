@@ -100,6 +100,7 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
         check_interval = 86400,
         notify = true,
         concurrency = 8,
+        timeout = 30000,
       },
       ui = {
         border = 'rounded',
@@ -111,6 +112,13 @@ Call `require('pack_helper').setup(opts)` with any of these defaults: >lua
 
 ==============================================================================
 5. LUA API & STATUSLINE                                     *pack-helper-api*
+
+`require('pack_helper').check({opts})`
+    Runs an async update check across installed plugins using native
+    |vim.async| on Neovim 0.13+ (or a built-in coroutine fallback on 0.12).
+    Always returns a task handle (`vim.async.Task` on 0.13+) that resolves to
+    the results table and can be awaited or cancelled via `task:close()`.
+    On Neovim 0.13+, also emits native |Progress| events.
 
 `require('pack_helper').status()`
     Returns an update badge string (e.g. `'↑ 3'`) when updates are available,

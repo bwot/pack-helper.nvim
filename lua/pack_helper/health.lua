@@ -1,3 +1,4 @@
+local async = require 'pack_helper.async'
 local config = require 'pack_helper.config'
 local scanner = require 'pack_helper.scanner'
 
@@ -10,6 +11,12 @@ function M.check()
     vim.health.ok 'Neovim >= 0.12 with native vim.pack detected'
   else
     vim.health.error 'Neovim >= 0.12 with native vim.pack is required'
+  end
+
+  if async.is_native() then
+    vim.health.ok 'Native vim.async (Neovim 0.13+) active'
+  else
+    vim.health.info 'Using built-in Neovim 0.12 coroutine fallback (upgrade to Neovim 0.13+ for native vim.async)'
   end
 
   if vim.fn.executable 'git' == 1 then

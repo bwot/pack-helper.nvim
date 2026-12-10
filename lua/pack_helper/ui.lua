@@ -1,3 +1,4 @@
+local async = require 'pack_helper.async'
 local checker = require 'pack_helper.checker'
 local config = require 'pack_helper.config'
 
@@ -25,19 +26,20 @@ local ui_state = {
   show_help = false,
   line_to_plugin = {},
   spinner_idx = 1,
-  spinner_timer = nil,
+  spinner_task = nil,
 }
 
 local function setup_highlights()
+  local dimmed = vim.fn.hlexists 'Dimmed' == 1 and 'Dimmed' or 'Comment'
   local links = {
     PackHelperTitle = 'Title',
     PackHelperBorder = 'FloatBorder',
     PackHelperActive = 'DiagnosticOk',
     PackHelperOutdated = 'DiagnosticWarn',
-    PackHelperDisabled = 'Comment',
+    PackHelperDisabled = dimmed,
     PackHelperOrphaned = 'DiagnosticInfo',
     PackHelperError = 'DiagnosticError',
-    PackHelperMuted = 'Comment',
+    PackHelperMuted = dimmed,
     PackHelperTabActive = 'Visual',
     PackHelperKey = 'Special',
   }
@@ -47,28 +49,25 @@ local function setup_highlights()
 end
 
 local function stop_spinner()
-  if ui_state.spinner_timer then
-    pcall(ui_state.spinner_timer.stop, ui_state.spinner_timer)
-    pcall(ui_state.spinner_timer.close, ui_state.spinner_timer)
-    ui_state.spinner_timer = nil
+  local task = ui_state.spinner_task
+  if task then
+    ui_state.spinner_task = nil
+    pcall(task.close, task)
   end
 end
 
 local function start_spinner()
-  if ui_state.spinner_timer then
+  if ui_state.spinner_task then
     return
   end
-  local timer = vim.uv.new_timer()
-  if not timer then
-    return
-  end
-  ui_state.spinner_timer = timer
-  timer:start(
-    120,
-    120,
-    vim.schedule_wrap(function()
+  local task
+  task = async.run('pack_helper.spinner', function()
+    while true do
+      async.sleep(120)
       if not M.is_open() or not checker.is_running() then
-        stop_spinner()
+        if ui_state.spinner_task == task then
+          ui_state.spinner_task = nil
+        end
         if M.is_open() then
           M.refresh()
         end
@@ -76,8 +75,9 @@ local function start_spinner()
       end
       ui_state.spinner_idx = (ui_state.spinner_idx % #spinner_frames) + 1
       M.refresh()
-    end)
-  )
+    end
+  end)
+  ui_state.spinner_task = task
 end
 
 local function short_path(path)
@@ -804,7 +804,18 @@ function M.input(opts, on_confirm)
   })
 
   vim.cmd 'startinsert!'
+  return {
+    close = function()
+      finish(nil)
+    end,
+  }
 end
+
+--- Async variant of `M.input`, awaitable inside an async task.
+--- @async
+--- @param opts? table
+--- @return string|nil
+M.input_async = async.wrap(2, M.input)
 
 --- Open a floating selection menu inside the dashboard (or centered in editor).
 --- @param items any[]
@@ -938,7 +949,20 @@ function M.select(items, opts, on_choice)
       finish(nil, nil)
     end,
   })
+
+  return {
+    close = function()
+      finish(nil, nil)
+    end,
+  }
 end
+
+--- Async variant of `M.select`, awaitable inside an async task.
+--- @async
+--- @param items any[]
+--- @param opts? table
+--- @return any|nil, integer|nil
+M.select_async = async.wrap(3, M.select)
 
 local function bind_keymaps(buf)
   local function map(lhs, rhs, desc)
