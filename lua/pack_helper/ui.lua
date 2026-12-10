@@ -671,6 +671,15 @@ local function clear_resize_au()
   end
 end
 
+local function reset_view_state()
+  ui_state.tab = 'all'
+  ui_state.search = ''
+  ui_state.expanded = {}
+  ui_state.show_help = false
+  ui_state.line_to_plugin = {}
+  ui_state.spinner_idx = 1
+end
+
 function M.close()
   stop_spinner()
   clear_resize_au()
@@ -684,7 +693,7 @@ function M.close()
   end
   ui_state.win = nil
   ui_state.buf = nil
-  ui_state.line_to_plugin = {}
+  reset_view_state()
 end
 
 function M.refresh()
@@ -1221,7 +1230,7 @@ function M.open()
       clear_resize_au()
       ui_state.win = nil
       ui_state.buf = nil
-      ui_state.line_to_plugin = {}
+      reset_view_state()
     end,
   })
 
